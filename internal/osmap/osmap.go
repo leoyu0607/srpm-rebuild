@@ -315,7 +315,7 @@ func NewRecipe(t Target, arch string, vault bool, epelURL string) Recipe {
 		fmt.Fprintf(&b, "\n[%s]\nname=%s\nbaseurl=%s\nenabled=1\ngpgcheck=${GPG}\ngpgkey=${KEYS}\nmetadata_expire=%s\n", rp.ID, rp.Name, rp.URL, expire)
 	}
 	if epelURL != "" {
-		fmt.Fprintf(&b, "\n[epel]\nname=EPEL %d\nbaseurl=%s\nenabled=0\ngpgcheck=0\nmetadata_expire=1d\n", t.Major, strings.ReplaceAll(epelURL, "{arch}", arch))
+		fmt.Fprintf(&b, "\n[epel]\nname=EPEL %d\nbaseurl=%s\nenabled=0\ngpgcheck=0\nskip_if_unavailable=1\nmetadata_expire=1d\n", t.Major, strings.ReplaceAll(epelURL, "{arch}", arch))
 	}
 	r.RepoFile = b.String()
 

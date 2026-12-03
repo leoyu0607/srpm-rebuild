@@ -205,6 +205,11 @@ func cmdServe(args []string) error {
 	if *listen != "" {
 		cfg.Listen = *listen
 	}
+	unlock, err := st.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	sys := doctor.NewRealSystem()
 	defer sys.Close()
 
@@ -287,6 +292,11 @@ func cmdBuild(args []string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := st.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	sys := doctor.NewRealSystem()
 	defer sys.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

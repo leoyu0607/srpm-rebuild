@@ -3,6 +3,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -197,3 +198,6 @@ func SelectEvictions(items []LRUItem, limit int64) []string {
 	}
 	return out
 }
+
+// ErrLocked 表示資料目錄已被另一個 srpm-rebuild 行程使用。
+var ErrLocked = errors.New("資料目錄正由另一個 srpm-rebuild 行程使用（例如 serve 正在執行）；請改用 Web 介面，或以 SRPM_REBUILD_HOME 指定其他資料目錄")

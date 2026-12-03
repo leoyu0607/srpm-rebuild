@@ -53,7 +53,7 @@ func Default() Config {
 		TestImage:         "docker.io/library/busybox:latest",
 		DiskWarnGB:        10,
 		EPEL7URL:          "https://dl.fedoraproject.org/pub/archive/epel/7/{arch}/",
-		EPEL8URL:          "https://dl.fedoraproject.org/pub/archive/epel/8.10/Everything/{arch}/",
+		EPEL8URL:          "https://dl.fedoraproject.org/pub/epel/8/Everything/{arch}/",
 		EPEL9URL:          "https://dl.fedoraproject.org/pub/epel/9/Everything/{arch}/",
 	}
 }

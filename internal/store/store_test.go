@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -53,5 +54,19 @@ func TestPruneAndMeta(t *testing.T) {
 	s.SetDuration("openssh|rocky-8.6", 90*time.Second)
 	if s.LastDuration("openssh|rocky-8.6") != 90*time.Second {
 		t.Error("LastDuration 錯誤")
+	}
+}
+
+func TestLock(t *testing.T) {
+	s, _ := Open(t.TempDir())
+	unlock, err := s.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		if _, err := s.Lock(); err != ErrLocked {
+			t.Fatalf("第二次取得鎖應失敗：%v", err)
+		}
 	}
 }

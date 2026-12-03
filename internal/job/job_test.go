@@ -402,3 +402,15 @@ func TestLRUCleanupKeepsInUse(t *testing.T) {
 	}
 	fe.mu.Lock()
 }
+
+func TestBuildHint(t *testing.T) {
+	if h := BuildHint("kex.h:41:11: fatal error: openssl/core_names.h: No such file or directory"); !strings.Contains(h, "OpenSSL 3") {
+		t.Errorf("OpenSSL 3：%q", h)
+	}
+	if h := BuildHint("foo.c:1:10: fatal error: zstd.h: No such file or directory"); !strings.Contains(h, "zstd.h") {
+		t.Errorf("header：%q", h)
+	}
+	if h := BuildHint("checking for EVP_MAC... no"); h != "" {
+		t.Errorf("不是錯誤行不應提示：%q", h)
+	}
+}

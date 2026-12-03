@@ -843,7 +843,7 @@ func (m *Manager) runBuild(ctx context.Context, j *Job) error {
 	}
 	current := "deps"
 	var buildStart time.Time
-	failWhy := ""
+	failWhy, hint := "", ""
 	spec := m.runSpec(j, r, r.BaseImage())
 	spec.Cmd = []string{"/bin/bash", "-c", buildScript(m.scriptCtx(j))}
 	code, _, err := eng.Run(ctx, spec, func(line string) {
@@ -864,6 +864,9 @@ func (m *Manager) runBuild(ctx context.Context, j *Job) error {
 			return
 		}
 		m.log(j, line)
+		if current == "rpmbuild" && hint == "" {
+			hint = BuildHint(line)
+		}
 		switch current {
 		case "deps":
 			if p, ok := ParsePkgLine(line); ok && (p.Phase == "install" || p.Phase == "download") {
@@ -888,6 +891,9 @@ func (m *Manager) runBuild(ctx context.Context, j *Job) error {
 			return errors.New("安裝額外上傳的相依 RPM 失敗（詳見 log）")
 		case "deps":
 			return errors.New("安裝 BuildRequires 失敗：目標 repo 無法滿足部分相依（詳見 log，可回到分析結果放寬／移除，或上傳額外相依 RPM）")
+		}
+		if hint != "" {
+			return fmt.Errorf("rpmbuild 失敗（結束碼 %d）：%s", code, hint)
 		}
 		return fmt.Errorf("rpmbuild 失敗（結束碼 %d，詳見 log）", code)
 	}

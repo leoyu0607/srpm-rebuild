@@ -111,7 +111,7 @@ Job 狀態：`uploaded → preparing_base（首次才有）→ analyzing → awa
 | `latest_rebuild_days` | 7 | 最新小版本的環境幾天後自動重建 |
 | `job_keep_count` / `job_keep_days` | 100 / 30 | job 目錄保留筆數與天數 |
 | `dnf_cache` | false | 使用 dnf 快取 volume（一併納入空間上限） |
-| `epel7_url` / `epel8_url` / `epel9_url` | Fedora archive | EPEL 位址 |
+| `epel7_url` / `epel8_url` / `epel9_url` | dl.fedoraproject.org | EPEL 位址（EPEL 7 已移到 archive） |
 | `extra_versions` | 空 | 額外的 OS 版本 |
 
 ## HTTP API
@@ -132,7 +132,8 @@ Job 狀態：`uploaded → preparing_base（首次才有）→ analyzing → awa
 
 ## 已知限制
 
-- 放寬版本限制無法解決原始碼真的用到新 API 的情況（例如 OpenSSL 3 的 `EVP_MAC`、provider），這時需要改用較舊的上游版本
+- 放寬版本限制無法解決原始碼真的用到新 API 的情況（例如 OpenSSL 3 的 `EVP_MAC`、provider），這時需要改用較舊的上游版本。
+  spec 不一定會宣告這類需求：例如 Rocky 9 的 `openssh-9.9p1` SRPM 只要求 `openssl-devel >= 0.9.8j`，分析全數通過，但它的 patch 用到 `openssl/core_names.h`，在 el8 上 `%build` 會失敗；遇到這類錯誤時，失敗訊息會直接指出缺少的標頭檔或 OpenSSL 3 API
 - RHEL 以相同小版本的 Rocky 代替，極少數 RHEL 專屬套件可能不同
 - rpmbuild 階段沒有真實百分比，只能顯示目前階段（`%prep → %build → %install → %check → 打包`）與上次編譯時間的估算
 - spec 的放寬／移除以文字比對 BuildRequires；由巨集產生的相依可能找不到，會在結果中標示
