@@ -228,7 +228,7 @@ async function viewJob(id) {
 
   app.innerHTML = `<div id="head"></div><div id="error"></div><div id="progress" class="panel"></div>
     <div id="analysis"></div><div id="result"></div>
-    <div class="panel"><details class="logbox" id="logbox"><summary>▸ 展開即時 log <a class="small" href="/api/jobs/${id}/log" target="_blank" style="margin-left:10px">完整 log</a></summary><pre class="log" id="log"></pre></details></div>`;
+    <div class="panel"><details class="logbox" id="logbox"><summary>展開即時 log <a class="small" href="/api/jobs/${id}/log" target="_blank" style="margin-left:10px">完整 log</a></summary><pre class="log" id="log"></pre></details></div>`;
 
   const renderHead = () => {
     const s = job.srpm;
@@ -452,7 +452,7 @@ async function viewImages() {
       <div class="panel" style="padding:6px 12px">
         ${v.images && v.images.length ? `<table><thead><tr><th>環境</th><th>tag</th><th class="num">大小</th><th>建立</th><th>最後使用</th><th></th></tr></thead><tbody>
         ${v.images.map((im) => `<tr>
-          <td><b>${esc(im.label)}</b><div class="small">${im.in_use ? '<span class="badge run">使用中</span>' : ''} ${im.vault ? '<span class="badge">vault（內容固定）</span>' : '<span class="badge warn">最新版</span>'}</div></td>
+          <td><b>${esc(im.label.replace('（最新版）', ''))}</b><div class="small">${im.in_use ? '<span class="badge run">使用中</span>' : ''} ${im.vault ? '<span class="badge">vault（內容固定）</span>' : '<span class="badge warn">最新版</span>'}</div></td>
           <td class="mono small">${esc(im.tag)}</td>
           <td class="num">${fmtBytes(im.size)}</td>
           <td class="muted small">${fmtTime(im.created)}</td>

@@ -233,9 +233,6 @@ func labelFor(r osmap.Recipe) string {
 		}
 	}
 	s := l + " " + r.Target.Minor + " " + r.Arch
-	if !r.Vault {
-		s += "（最新版）"
-	}
 	return s
 }
 
