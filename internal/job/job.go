@@ -80,6 +80,8 @@ type Options struct {
 	Defines       []string `json:"defines"`
 	With          []string `json:"with"`
 	Without       []string `json:"without"`
+	// ExtraBuildRequires 是 spec 沒宣告、但編譯需要的套件（從目標 repo 安裝），例如 pam-devel
+	ExtraBuildRequires []string `json:"extra_buildrequires,omitempty"`
 }
 
 // SRPMInfo 是上傳的 SRPM 資訊（由檔頭解析）。
@@ -105,6 +107,7 @@ const (
 	DepVersion = "version" // ⚠️ 版本不足
 	DepMissing = "missing" // ❌ repo 找不到
 	DepRich    = "rich"    // 條件式相依，無法自動判斷
+	DepUsrMove = "usrmove" // ⚠️ /bin、/sbin 路徑在目標上已併入 /usr，改用 /usr 路徑即可滿足
 )
 
 // DepItem 是一筆 BuildRequires 的分析結果。
@@ -116,6 +119,7 @@ type DepItem struct {
 	Status    string          `json:"status"`
 	Available string          `json:"available,omitempty"` // repo 中最新的提供者
 	Suggest   specedit.Action `json:"suggest,omitempty"`
+	Added     bool            `json:"added,omitempty"` // 由「額外 BuildRequires」加入，不在 spec 中
 }
 
 // Analysis 是分析步驟的結果。

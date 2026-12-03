@@ -271,9 +271,11 @@ func cmdBuild(args []string) error {
 	fs.Var(&with, "with", "--with 條件（可重複）")
 	fs.Var(&without, "without", "--without 條件（可重複）")
 	fs.Var(&extras, "extra", "額外相依 RPM 檔（可重複）")
+	var addBR multiFlag
+	fs.Var(&addBR, "add-br", "額外 BuildRequires：spec 沒宣告但編譯需要的套件，從目標 repo 安裝（可重複或逗號分隔，例如 pam-devel）")
 	relax := fs.String("relax", "", "放寬版本限制的相依名稱，逗號分隔")
 	remove := fs.String("remove", "", "移除的相依名稱，逗號分隔")
-	autoRelax := fs.Bool("auto-relax", false, "自動放寬所有「版本不足」的相依")
+	autoRelax := fs.Bool("auto-relax", false, "套用所有建議：放寬「版本不足」的相依、/bin 等舊路徑改用 /usr 路徑")
 	force := fs.Bool("force", false, "分析有問題時仍照原 spec 編譯")
 	analyzeOnly := fs.Bool("analyze-only", false, "只做分析，不編譯")
 	out := fs.String("out", "", "把產出檔複製到此目錄")
@@ -329,6 +331,7 @@ func cmdBuild(args []string) error {
 	j, err := m.Create(job.Upload{Name: filepath.Base(pos[0]), R: f}, ups, job.Options{
 		OS: *osKey, Arch: *arch, EPEL: *epel, NoCheck: *nocheck, ReleaseSuffix: *suffix,
 		Defines: defines, With: with, Without: without,
+		ExtraBuildRequires: splitComma(strings.Join(addBR, ",")),
 	})
 	f.Close()
 	if err != nil {
@@ -353,13 +356,20 @@ func cmdBuild(args []string) error {
 	if a.Note != "" {
 		fmt.Println("  ⚠", a.Note)
 	}
-	icon := map[string]string{job.DepOK: "✅", job.DepVersion: "⚠️ ", job.DepMissing: "❌", job.DepRich: "◇ "}
+	icon := map[string]string{job.DepOK: "✅", job.DepVersion: "⚠️ ", job.DepMissing: "❌", job.DepRich: "◇ ", job.DepUsrMove: "⚠️ "}
 	for _, it := range a.Items {
 		avail := it.Available
 		if avail == "" {
 			avail = "—"
 		}
-		fmt.Printf("  %s %-45s 目標：%s\n", icon[it.Status], it.Req, avail)
+		note := ""
+		if it.Added {
+			note = "（額外加入）"
+		}
+		if it.Status == job.DepUsrMove {
+			note += "（目標已併入 /usr，建議改用 /usr 路徑）"
+		}
+		fmt.Printf("  %s %-45s 目標：%s%s\n", icon[it.Status], it.Req, avail, note)
 	}
 	if *analyzeOnly {
 		return nil
@@ -373,24 +383,29 @@ func cmdBuild(args []string) error {
 	}
 	if *autoRelax {
 		for _, it := range a.Items {
-			if it.Status == job.DepVersion {
+			if it.Suggest != "" && !it.Added {
 				if _, set := decisions[it.Name]; !set {
-					decisions[it.Name] = specedit.Relax
+					decisions[it.Name] = it.Suggest
 				}
 			}
 		}
 	}
 	unhandled := 0
 	for _, it := range a.Items {
-		if (it.Status == job.DepVersion || it.Status == job.DepMissing) && decisions[it.Name] == "" {
+		if (it.Status == job.DepVersion || it.Status == job.DepMissing || it.Status == job.DepUsrMove) && decisions[it.Name] == "" {
 			unhandled++
 		}
 	}
 	if unhandled > 0 && !*force {
-		fmt.Printf("\n有 %d 項相依未處理。可加上：\n  --auto-relax              自動放寬所有版本不足的相依\n  --relax a,b / --remove c  個別指定\n  --epel / --extra x.rpm    提供缺少的套件\n  --force                   照原 spec 編譯\n", unhandled)
+		fmt.Printf("\n有 %d 項相依未處理。可加上：\n"+
+			"  --auto-relax              套用所有建議（放寬版本不足、舊路徑改用 /usr）\n"+
+			"  --relax a,b / --remove c  個別指定\n"+
+			"  --add-br pam-devel        補上 spec 沒宣告的 BuildRequires\n"+
+			"  --epel / --extra x.rpm    提供缺少的套件\n"+
+			"  --force                   照原 spec 編譯\n", unhandled)
 		return exitCode(2)
 	}
-	if err := m.Confirm(j.ID, decisions); err != nil {
+	if err := m.Confirm(j.ID, job.ConfirmRequest{Decisions: decisions}); err != nil {
 		return err
 	}
 	j = m.WaitDone(context.Background(), j.ID, printer.event)

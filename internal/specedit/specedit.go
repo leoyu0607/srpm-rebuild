@@ -12,9 +12,23 @@ import (
 type Action string
 
 const (
-	Relax  Action = "relax"  // 移除版本限制
-	Remove Action = "remove" // 整筆移除
+	Relax   Action = "relax"   // 移除版本限制
+	Remove  Action = "remove"  // 整筆移除
+	UsrMove Action = "usrmove" // 把 /bin、/sbin、/lib 開頭的檔案路徑改為 /usr 底下（el8 起已合併）
 )
+
+// Valid 表示是否為可套用的動作。
+func (a Action) Valid() bool { return a == Relax || a == Remove || a == UsrMove }
+
+// UsrPath 傳回 /bin/x、/sbin/x、/lib/x、/lib64/x 對應的 /usr 路徑；不適用時傳回空字串。
+func UsrPath(p string) string {
+	for _, pre := range []string{"/bin/", "/sbin/", "/lib/", "/lib64/"} {
+		if strings.HasPrefix(p, pre) {
+			return "/usr" + p
+		}
+	}
+	return ""
+}
 
 // Result 是修改結果。
 type Result struct {
@@ -42,7 +56,7 @@ func Apply(spec string, decisions map[string]Action, macros map[string]string, r
 	}
 	want := map[string]Action{}
 	for name, a := range decisions {
-		if a == Relax || a == Remove {
+		if a.Valid() {
 			want[normalize(name, nil)] = a
 		}
 	}
@@ -90,6 +104,17 @@ func Apply(spec string, decisions map[string]Action, macros map[string]string, r
 				changed = true
 				res.Changes = append(res.Changes, fmt.Sprintf("放寬 BuildRequires：%s → %s", d.String(), d.name))
 				kept = append(kept, d.name)
+			case UsrMove:
+				np := UsrPath(d.name)
+				if np == "" {
+					kept = append(kept, d.String())
+					continue
+				}
+				changed = true
+				nd := d
+				nd.name = np
+				res.Changes = append(res.Changes, fmt.Sprintf("改用 /usr 路徑：%s → %s", d.String(), nd.String()))
+				kept = append(kept, nd.String())
 			}
 		}
 		if !changed {
@@ -105,7 +130,7 @@ func Apply(spec string, decisions map[string]Action, macros map[string]string, r
 		return Result{}, fmt.Errorf("spec 中找不到 Release 標籤，無法加上後綴")
 	}
 	for name := range decisions {
-		if a := decisions[name]; (a == Relax || a == Remove) && !found[normalize(name, nil)] {
+		if a := decisions[name]; a.Valid() && !found[normalize(name, nil)] {
 			res.NotFound = append(res.NotFound, name)
 		}
 	}

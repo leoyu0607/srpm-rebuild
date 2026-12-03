@@ -122,6 +122,7 @@ async function viewNew() {
           <label class="field"><span>--without <span class="hint">逗號分隔</span></span><input type="text" name="without" placeholder="tests"></label>
         </div>
         <label class="field"><span>--define <span class="hint">每行一個「巨集名稱 值」</span></span><textarea name="defines" placeholder="dist .el8_6"></textarea></label>
+        <label class="field"><span>額外 BuildRequires <span class="hint">spec 沒宣告、但編譯需要的套件，從目標 repo 安裝（逗號分隔）</span></span><input type="text" name="extra_buildrequires" placeholder="pam-devel, gtk2-devel"></label>
         <label class="field"><span>額外相依 RPM <span class="hint">目標 repo 沒有、但編譯需要的套件（二進位 RPM，可多選）</span></span><input type="file" name="extra" accept=".rpm" multiple></label>
       </details>
       <div class="actions" style="margin-top:8px">
@@ -236,7 +237,7 @@ async function viewJob(id) {
       <div class="actions" style="justify-content:space-between;margin-bottom:16px">
         <div>
           <h1 class="mono" style="font-size:20px">${esc(s.name)}-${esc(s.version)}-${esc(s.release)}</h1>
-          <div class="muted">→ ${esc(job.target.label)} · ${esc(job.options.arch)} ${job.options.epel ? '· EPEL' : ''} ${job.options.nocheck ? '· nocheck' : ''} ${job.options.release_suffix ? '· Release 後綴 <code>' + esc(job.options.release_suffix) + '</code>' : ''}</div>
+          <div class="muted">→ ${esc(job.target.label)} · ${esc(job.options.arch)} ${job.options.epel ? '· EPEL' : ''} ${job.options.nocheck ? '· nocheck' : ''} ${job.options.release_suffix ? '· Release 後綴 <code>' + esc(job.options.release_suffix) + '</code>' : ''} ${(job.options.extra_buildrequires || []).length ? '· 額外 BuildRequires <code>' + esc(job.options.extra_buildrequires.join(', ')) + '</code>' : ''}</div>
         </div>
         <div class="actions">${stateBadge(job.state, job.state_label)}
           ${active ? '<button class="sm danger" id="cancel">取消</button>' : '<button class="sm" id="del">刪除</button>'}</div>
@@ -290,16 +291,19 @@ async function viewJob(id) {
     $('#progress').innerHTML = html;
   };
 
-  const statusIcon = { ok: '<span class="st-ok">✅</span>', version: '<span class="st-version">⚠️</span>', missing: '<span class="st-missing">❌</span>', rich: '<span class="st-rich">◇</span>' };
-  const statusText = { ok: '可滿足', version: '版本不足', missing: 'repo 找不到', rich: '條件式相依（無法自動判斷）' };
+  const statusIcon = { ok: '<span class="st-ok">✅</span>', version: '<span class="st-version">⚠️</span>', usrmove: '<span class="st-version">⚠️</span>', missing: '<span class="st-missing">❌</span>', rich: '<span class="st-rich">◇</span>' };
+  const statusText = { ok: '可滿足', version: '版本不足', usrmove: '目標已將 /bin、/sbin 併入 /usr，改用 /usr 路徑即可滿足', missing: 'repo 找不到', rich: '條件式相依（無法自動判斷）' };
+  let extraBR = null; // 「額外 BuildRequires」輸入框目前的內容
 
   const renderAnalysis = () => {
     const a = job.analysis;
     if (!a) { $('#analysis').innerHTML = ''; return; }
     const editable = !ACTIVE.has(job.state);
+    if (extraBR === null) extraBR = (job.options.extra_buildrequires || []).join(', ');
     // 初始決定：沿用上次的決定，否則用建議值
     if (!Object.keys(decisions).length) {
       for (const it of a.items) {
+        if (it.added) continue;
         const prev = job.decisions && job.decisions[it.name];
         if (prev) decisions[it.name] = prev;
         else if (it.suggest) decisions[it.name] = it.suggest;
@@ -309,10 +313,18 @@ async function viewJob(id) {
     const okCount = a.items.filter((x) => x.status === 'ok').length;
     const row = (it) => {
       const d = decisions[it.name] || '';
-      const sel = it.status === 'ok' && !d ? '<span class="muted small">—</span>' : `<select data-dep="${esc(it.name)}" ${editable ? '' : 'disabled'}>
+      let sel;
+      if (it.added) {
+        sel = '<span class="badge run">額外加入</span>';
+      } else if (it.status === 'ok' && !d) {
+        sel = '<span class="muted small">—</span>';
+      } else {
+        sel = `<select data-dep="${esc(it.name)}" ${editable ? '' : 'disabled'}>
           <option value="" ${d === '' ? 'selected' : ''}>不處理</option>
+          ${it.status === 'usrmove' || d === 'usrmove' ? `<option value="usrmove" ${d === 'usrmove' ? 'selected' : ''}>改用 /usr 路徑</option>` : ''}
           ${it.op ? `<option value="relax" ${d === 'relax' ? 'selected' : ''}>放寬版本限制</option>` : ''}
           <option value="remove" ${d === 'remove' ? 'selected' : ''}>移除</option></select>`;
+      }
       return `<tr><td title="${statusText[it.status] || ''}">${statusIcon[it.status] || ''}</td>
         <td class="dep-req">${esc(it.req)}<div class="small muted">${statusText[it.status] || esc(it.status)}</div></td>
         <td class="dep-req">${it.available ? esc(it.available) : '<span class="muted">—</span>'}</td>
@@ -324,14 +336,19 @@ async function viewJob(id) {
       <div class="actions" style="justify-content:space-between"><h2 style="margin:0">相依分析</h2>
         <span class="muted small">${a.items.length} 項 BuildRequires · ${okCount} 項可滿足 · ${a.issues} 項有問題</span></div>
       ${a.note ? `<div class="banner warn small" style="margin-top:12px">${esc(a.note)}</div>` : ''}
-      ${a.issues ? `<p class="muted small">⚠️ 版本不足的項目預設「放寬版本限制」；❌ 找不到的項目建議啟用 EPEL 或上傳額外相依 RPM，或選擇「移除」。放寬無法解決原始碼真的用到新 API 的情況。</p>` : `<p class="st-ok small">所有 BuildRequires 都可由目標 repo 滿足。</p>`}
+      ${a.issues ? `<p class="muted small">⚠️ 版本不足的項目預設「放寬版本限制」，/bin 等舊路徑預設「改用 /usr 路徑」；❌ 找不到的項目建議啟用 EPEL、上傳額外相依 RPM，或選擇「移除」。放寬無法解決原始碼真的用到新 API 的情況。</p>` : `<p class="st-ok small">所有 BuildRequires 都可由目標 repo 滿足。</p>`}
       ${items.length ? `<table><thead><tr><th style="width:36px"></th><th>BuildRequires</th><th>目標 repo 最新版本</th><th style="width:170px">處理方式</th></tr></thead><tbody>${items.map(row).join('')}</tbody></table>` : ''}
       ${okCount ? `<p style="margin:10px 0 0"><a href="javascript:void 0" id="toggle-all" class="small">${showAll ? '只顯示有問題的項目' : `顯示全部 ${a.items.length} 項`}</a></p>` : ''}
-      ${editable && (job.state === 'awaiting_confirm' || job.state === 'done' || job.state === 'failed') ? `<div class="actions" style="margin-top:16px">
+      ${editable && (job.state === 'awaiting_confirm' || job.state === 'done' || job.state === 'failed') ? `
+        <label class="field" style="margin:16px 0 0"><span>額外 BuildRequires <span class="hint">spec 沒宣告、但編譯需要的套件，從目標 repo 安裝（逗號分隔，例如 pam-devel）；修改後直接重新編譯即可，不需重新上傳</span></span>
+          <input type="text" id="extra-br" value="${esc(extraBR)}" placeholder="pam-devel, gtk2-devel"></label>
+        <div class="actions" style="margin-top:12px">
         <button class="primary" id="build" ${canBuild ? '' : 'disabled'}>${btnLabel}</button>
         ${!canBuild ? '<span class="small st-missing">環境檢查未通過</span>' : ''}</div>` : ''}
     </div>`;
     app.querySelectorAll('select[data-dep]').forEach((s) => (s.onchange = () => { decisions[s.dataset.dep] = s.value; }));
+    const ebr = $('#extra-br');
+    if (ebr) ebr.oninput = () => { extraBR = ebr.value; };
     const tg = $('#toggle-all');
     if (tg) tg.onclick = () => { showAll = !showAll; renderAnalysis(); };
     const b = $('#build');
@@ -339,7 +356,8 @@ async function viewJob(id) {
       b.disabled = true;
       const clean = {};
       for (const [k, v] of Object.entries(decisions)) if (v) clean[k] = v;
-      try { job = await api(`/api/jobs/${id}/build`, { method: 'POST', json: { decisions: clean } }); renderAll(); }
+      const br = (extraBR || '').split(/[\s,]+/).filter(Boolean);
+      try { job = await api(`/api/jobs/${id}/build`, { method: 'POST', json: { decisions: clean, extra_buildrequires: br } }); renderAll(); }
       catch (e) { toast(e.message, true); b.disabled = false; }
     };
   };

@@ -153,7 +153,32 @@ func (m *Manager) ValidateOptions(o *Options) (osmap.Target, error) {
 			return t, fmt.Errorf("with/without 名稱格式錯誤：%q", w)
 		}
 	}
+	br, err := CleanBuildRequires(o.ExtraBuildRequires)
+	if err != nil {
+		return t, err
+	}
+	o.ExtraBuildRequires = br
 	return t, nil
+}
+
+var reCapability = regexp.MustCompile(`^[A-Za-z0-9_./+:-]+(\([A-Za-z0-9_./+:-]+\))?$`)
+
+// CleanBuildRequires 檢查並整理「額外 BuildRequires」：套件名稱、pkgconfig(x) 之類的 capability 或檔案路徑。
+func CleanBuildRequires(in []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, x := range in {
+		x = strings.TrimSpace(x)
+		if x == "" || seen[x] {
+			continue
+		}
+		if !reCapability.MatchString(x) || strings.HasPrefix(x, "-") {
+			return nil, fmt.Errorf("額外 BuildRequires 格式錯誤（只能填套件名稱、capability 或檔案路徑，不含版本）：%q", x)
+		}
+		seen[x] = true
+		out = append(out, x)
+	}
+	return out, nil
 }
 
 // Create 驗證上傳檔、建立 job 目錄並開始分析。
@@ -239,8 +264,23 @@ func saveFile(path string, r io.Reader, limit int64) (int64, error) {
 	return n, nil
 }
 
+// ConfirmRequest 是開始（或重新）編譯時帶入的內容。
+type ConfirmRequest struct {
+	Decisions map[string]specedit.Action
+	// ExtraBuildRequires 不為 nil 時取代 job 原本的「額外 BuildRequires」（不需重新上傳即可補上缺少的相依）
+	ExtraBuildRequires *[]string
+}
+
 // Confirm 帶入放寬／移除的決定，開始（或重新）編譯。
-func (m *Manager) Confirm(id string, decisions map[string]specedit.Action) error {
+func (m *Manager) Confirm(id string, req ConfirmRequest) error {
+	decisions := req.Decisions
+	var extraBR []string
+	if req.ExtraBuildRequires != nil {
+		var err error
+		if extraBR, err = CleanBuildRequires(*req.ExtraBuildRequires); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	j, ok := m.jobs[id]
 	if !ok {
@@ -261,11 +301,14 @@ func (m *Manager) Confirm(id string, decisions map[string]specedit.Action) error
 	}
 	clean := map[string]specedit.Action{}
 	for k, v := range decisions {
-		if v == specedit.Relax || v == specedit.Remove {
+		if v.Valid() {
 			clean[k] = v
 		}
 	}
 	j.Decisions = clean
+	if req.ExtraBuildRequires != nil {
+		j.Options.ExtraBuildRequires = extraBR
+	}
 	j.State = StateInstallingDeps
 	j.Error = ""
 	j.Verify = nil
@@ -684,6 +727,10 @@ func (m *Manager) runAnalysis(ctx context.Context, j *Job) error {
 	m.log(j, "==== 分析 BuildRequires ====")
 	var items []DepItem
 	var note, spec, failWhy string
+	addedBR := map[string]bool{}
+	for _, x := range j.Options.ExtraBuildRequires {
+		addedBR[x] = true
+	}
 	spec2 := m.runSpec(j, r, r.BaseImage())
 	spec2.Cmd = []string{"/bin/bash", "-c", analysisScript(m.scriptCtx(j))}
 	code, _, err := eng.Run(ctx, spec2, func(line string) {
@@ -717,7 +764,9 @@ func (m *Manager) runAnalysis(ctx context.Context, j *Job) error {
 			failWhy = strings.Join(args, " ")
 		case "dep":
 			if len(args) >= 2 {
-				items = append(items, newDepItem(args))
+				it := newDepItem(args)
+				it.Added = addedBR[it.Req]
+				items = append(items, it)
 			}
 		}
 	})
@@ -735,7 +784,7 @@ func (m *Manager) runAnalysis(ctx context.Context, j *Job) error {
 	}
 	a := &Analysis{Items: items, Note: note}
 	for _, it := range items {
-		if it.Status == DepVersion || it.Status == DepMissing {
+		if it.Status == DepVersion || it.Status == DepMissing || it.Status == DepUsrMove {
 			a.Issues++
 		}
 	}
@@ -762,6 +811,8 @@ func newDepItem(args []string) DepItem {
 		it.Suggest = specedit.Relax
 	case DepMissing:
 		it.Suggest = "" // 預設不動：通常應上傳額外相依或開 EPEL；使用者可自行選擇移除
+	case DepUsrMove:
+		it.Suggest = specedit.UsrMove
 	}
 	return it
 }
@@ -781,7 +832,14 @@ func (m *Manager) runBuild(ctx context.Context, j *Job) error {
 
 	// 1. 修改 spec（每次都從原始 spec 開始，重新編譯時結果一致）
 	m.mu.Lock()
-	specName, decisions, opts := j.SRPM.Spec, j.Decisions, j.Options
+	specName, opts := j.SRPM.Spec, j.Options
+	decisions := map[string]specedit.Action{}
+	for k, v := range j.Decisions {
+		decisions[k] = v
+	}
+	for _, x := range opts.ExtraBuildRequires {
+		delete(decisions, x) // 額外加入的不在 spec 中
+	}
 	macros := map[string]string{"name": j.SRPM.Name, "version": j.SRPM.Version, "release": j.SRPM.Release}
 	m.mu.Unlock()
 	if specName == "" {
@@ -889,6 +947,8 @@ func (m *Manager) runBuild(ctx context.Context, j *Job) error {
 		switch failWhy {
 		case "extra":
 			return errors.New("安裝額外上傳的相依 RPM 失敗（詳見 log）")
+		case "extrabr":
+			return errors.New("安裝額外 BuildRequires 失敗：目標 repo 找不到其中的套件（詳見 log）")
 		case "deps":
 			return errors.New("安裝 BuildRequires 失敗：目標 repo 無法滿足部分相依（詳見 log，可回到分析結果放寬／移除，或上傳額外相依 RPM）")
 		}

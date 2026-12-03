@@ -44,15 +44,20 @@ func (c scriptCtx) prelude() string {
 	if c.Opts.EPEL {
 		epel = "--enablerepo=epel"
 	}
+	var br []string
+	for _, x := range c.Opts.ExtraBuildRequires {
+		br = append(br, shq(x))
+	}
 	return fmt.Sprintf(`set -o pipefail
 export LC_ALL=C
 TOP=/work/rpmbuild
 SRPM=/work/input/%s
 EPEL=%s
 DEFS=(%s)
+EXTRABR=(%s)
 fixperm() { chmod -R a+rwX /work 2>/dev/null || true; }
 trap fixperm EXIT
-`, shq(c.SRPM), shq(epel), rpmDefines(c.Opts))
+`, shq(c.SRPM), shq(epel), rpmDefines(c.Opts), strings.Join(br, " "))
 }
 
 // analysisScript 解開 SRPM、取得（以目標環境巨集展開的）BuildRequires，並逐一以 repoquery 比對。
@@ -83,6 +88,8 @@ if ! rpmspec -q --buildrequires "${DEFS[@]}" "$SPEC" > /tmp/br.txt 2>/tmp/br.err
   echo "@@SR note rpmspec"
   rpm -qp --nosignature --requires "$SRPM" > /tmp/br.txt
 fi
+# 額外 BuildRequires 一併比對
+for x in "${EXTRABR[@]}"; do echo "$x" >> /tmp/br.txt; done
 grep -v '^rpmlib(' /tmp/br.txt | sed 's/[[:space:]]*$//' | grep -v '^$' | sort -u > /tmp/br2.txt
 echo "@@SR step repoquery"
 ` + makecache + `
@@ -99,6 +106,12 @@ while IFS= read -r req; do
   latest=$(rq "$name" | tail -n1)
   if [ -z "$latest" ]; then
     st=missing
+    # el8 起 /bin、/sbin、/lib 已併入 /usr：舊路徑找不到時檢查 /usr 底下的同名檔案
+    case "$name" in
+      /bin/*|/sbin/*|/lib/*|/lib64/*)
+        alt=$(rq "/usr$name" | tail -n1)
+        if [ -n "$alt" ]; then st=usrmove; latest=$alt; fi ;;
+    esac
   elif [ "$name" = "$req" ]; then
     st=ok
   elif [ -n "$(rq "$req" | head -n1)" ]; then
@@ -119,6 +132,14 @@ func buildScript(c scriptCtx) string {
 		extra = `echo "==> 安裝額外上傳的相依 RPM"
 if ! ` + c.PM + ` -y install $EPEL /work/extra/*.rpm; then
   echo "@@SR fail extra"
+  exit 1
+fi
+`
+	}
+	if len(c.Opts.ExtraBuildRequires) > 0 {
+		extra += `echo "==> 安裝額外 BuildRequires：${EXTRABR[*]}"
+if ! ` + c.PM + ` -y install $EPEL "${EXTRABR[@]}"; then
+  echo "@@SR fail extrabr"
   exit 1
 fi
 `

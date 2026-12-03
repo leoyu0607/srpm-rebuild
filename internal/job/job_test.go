@@ -62,7 +62,7 @@ func TestScriptsSyntax(t *testing.T) {
 	if err != nil {
 		t.Skip("沒有 bash")
 	}
-	opts := Options{EPEL: true, NoCheck: true, Defines: []string{"dist .el8", "foo 'quoted' $x"}, With: []string{"gssapi"}, Without: []string{"tests"}}
+	opts := Options{EPEL: true, NoCheck: true, ExtraBuildRequires: []string{"pam-devel", "pkgconfig(x)"}, Defines: []string{"dist .el8", "foo 'quoted' $x"}, With: []string{"gssapi"}, Without: []string{"tests"}}
 	for _, pm := range []string{"dnf", "yum"} {
 		c := scriptCtx{PM: pm, SRPM: "a b'c.src.rpm", Spec: "x.spec", Opts: opts, HasExtra: true}
 		for name, s := range map[string]string{"analysis": analysisScript(c), "build": buildScript(c), "verify": verifyScript(c)} {
@@ -113,6 +113,7 @@ type fakeEngine struct {
 	commits    []string
 	seq        int
 	verifyFail bool
+	lastBuild  string
 }
 
 func frame(s string) []byte {
@@ -195,12 +196,15 @@ func (f *fakeEngine) script(body map[string]any) string {
 	case strings.Contains(s, `"@@SR step extract"`):
 		os.MkdirAll(filepath.Join(work, "rpmbuild", "SPECS"), 0o755)
 		os.WriteFile(filepath.Join(work, "rpmbuild", "SPECS", "demo.spec"),
-			[]byte("Name: demo\nVersion: 1.0\nRelease: 1%{?dist}\nBuildRequires: openssl-devel >= 1:3.0, zlib-devel\nBuildRequires: nosuch-devel\n"), 0o644)
+			[]byte("Name: demo\nVersion: 1.0\nRelease: 1%{?dist}\nBuildRequires: openssl-devel >= 1:3.0, zlib-devel\nBuildRequires: nosuch-devel\nBuildRequires: /bin/login\n"), 0o644)
 		return "@@SR step extract\n@@SR spec demo.spec\n@@SR step buildrequires\n@@SR step repoquery\n@@SR progress 1 3\n" +
 			"@@SR dep\topenssl-devel >= 1:3.0\tversion\topenssl-devel-1:1.1.1k-7.el8_6\n" +
 			"@@SR dep\tzlib-devel\tok\tzlib-devel-1.2.11-18.el8\n" +
-			"@@SR dep\tnosuch-devel\tmissing\t\n@@SR ok\n"
+			"@@SR dep\tnosuch-devel\tmissing\t\n" +
+			"@@SR dep\t/bin/login\tusrmove\tutil-linux-2.32.1-46.el8\n" +
+			"@@SR dep\tpam-devel\tok\tpam-devel-1.3.1-25.el8\n@@SR ok\n"
 	case strings.Contains(s, `"@@SR step deps"`):
+		f.lastBuild = s
 		os.MkdirAll(filepath.Join(work, "out"), 0o755)
 		os.WriteFile(filepath.Join(work, "out", "demo-1.0-1.el8.ai3.x86_64.rpm"), []byte("rpm"), 0o644)
 		os.WriteFile(filepath.Join(work, "out", "demo-1.0-1.el8.ai3.src.rpm"), []byte("srpm"), 0o644)
@@ -251,7 +255,7 @@ func TestEndToEnd(t *testing.T) {
 	defer cancel()
 
 	j, err := m.Create(Upload{Name: "../../demo-1.0-1.src.rpm", R: bytes.NewReader(srpmBytes())}, nil,
-		Options{OS: "rhel-8.6", Arch: "x86_64", ReleaseSuffix: ".ai3"})
+		Options{OS: "rhel-8.6", Arch: "x86_64", ReleaseSuffix: ".ai3", ExtraBuildRequires: []string{"pam-devel", " ", "pam-devel"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,8 +280,17 @@ func TestEndToEnd(t *testing.T) {
 		t.Errorf("env stages 錯誤：%+v", j.stage("tools"))
 	}
 	a := j.Analysis
-	if a == nil || len(a.Items) != 3 || a.Issues != 2 || a.Items[0].Suggest != specedit.Relax || a.Items[0].Name != "openssl-devel" {
+	if a == nil || len(a.Items) != 5 || a.Issues != 3 || a.Items[0].Suggest != specedit.Relax || a.Items[0].Name != "openssl-devel" {
 		t.Fatalf("analysis = %+v", a)
+	}
+	if a.Items[3].Status != DepUsrMove || a.Items[3].Suggest != specedit.UsrMove || a.Items[3].Available == "" {
+		t.Errorf("/bin/login 應建議改用 /usr 路徑：%+v", a.Items[3])
+	}
+	if !a.Items[4].Added || a.Items[0].Added {
+		t.Errorf("額外 BuildRequires 標記錯誤：%+v", a.Items)
+	}
+	if got := j.Options.ExtraBuildRequires; len(got) != 1 || got[0] != "pam-devel" {
+		t.Errorf("額外 BuildRequires 應去重與去空白：%v", got)
 	}
 
 	// 第二個 job 應沿用 base，不再 pull / commit
@@ -297,7 +310,8 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	// 確認並編譯
-	if err := m.Confirm(j.ID, map[string]specedit.Action{"openssl-devel": specedit.Relax, "nosuch-devel": specedit.Remove}); err != nil {
+	if err := m.Confirm(j.ID, ConfirmRequest{Decisions: map[string]specedit.Action{
+		"openssl-devel": specedit.Relax, "nosuch-devel": specedit.Remove, "/bin/login": specedit.UsrMove, "pam-devel": specedit.Remove}}); err != nil {
 		t.Fatal(err)
 	}
 	j = m.WaitDone(ctx, j.ID, func(Event) {})
@@ -306,8 +320,17 @@ func TestEndToEnd(t *testing.T) {
 	}
 	spec, _ := os.ReadFile(filepath.Join(m.st.JobDir(j.ID), "rpmbuild", "SPECS", "demo.spec"))
 	if !strings.Contains(string(spec), "BuildRequires: openssl-devel, zlib-devel") || !strings.Contains(string(spec), "Release: 1%{?dist}.ai3") ||
-		strings.Contains(string(spec), "\nBuildRequires: nosuch-devel") {
+		strings.Contains(string(spec), "\nBuildRequires: nosuch-devel") || !strings.Contains(string(spec), "\nBuildRequires: /usr/bin/login") {
 		t.Errorf("spec 未正確修改：\n%s", spec)
+	}
+	if len(j.SpecNotFound) != 0 {
+		t.Errorf("額外加入的相依不應出現在「spec 中找不到」：%v", j.SpecNotFound)
+	}
+	fe.mu.Lock()
+	lb := fe.lastBuild
+	fe.mu.Unlock()
+	if !strings.Contains(lb, "EXTRABR=('pam-devel')") || !strings.Contains(lb, "@@SR fail extrabr") {
+		t.Errorf("編譯腳本應安裝額外 BuildRequires")
 	}
 	kinds := map[string]int{}
 	for _, a := range j.Artifacts {
@@ -330,10 +353,19 @@ func TestEndToEnd(t *testing.T) {
 	fe.mu.Lock()
 	fe.verifyFail = true
 	fe.mu.Unlock()
-	if err := m.Confirm(j.ID, nil); err != nil {
+	if err := m.Confirm(j.ID, ConfirmRequest{ExtraBuildRequires: &[]string{"bad dep >= 1"}}); err == nil {
+		t.Fatal("不合法的額外 BuildRequires 應拒絕")
+	}
+	if err := m.Confirm(j.ID, ConfirmRequest{ExtraBuildRequires: &[]string{"zstd-devel", "pkgconfig(openssl)"}}); err != nil {
 		t.Fatal(err)
 	}
 	j = m.WaitDone(ctx, j.ID, func(Event) {})
+	fe.mu.Lock()
+	lb = fe.lastBuild
+	fe.mu.Unlock()
+	if !strings.Contains(lb, "EXTRABR=('zstd-devel' 'pkgconfig(openssl)')") || len(j.Options.ExtraBuildRequires) != 2 {
+		t.Errorf("重新編譯時應可改額外 BuildRequires：%v", j.Options.ExtraBuildRequires)
+	}
 	if j.State != StateDone || j.Verify.OK || len(j.Verify.Problems) == 0 || !strings.Contains(strings.Join(j.Verify.Problems, ""), "libssl.so.3") {
 		t.Fatalf("驗證失敗應列出相依：%+v", j.Verify)
 	}
@@ -412,5 +444,17 @@ func TestBuildHint(t *testing.T) {
 	}
 	if h := BuildHint("checking for EVP_MAC... no"); h != "" {
 		t.Errorf("不是錯誤行不應提示：%q", h)
+	}
+}
+
+func TestCleanBuildRequires(t *testing.T) {
+	got, err := CleanBuildRequires([]string{"pam-devel", "pkgconfig(openssl)", "/usr/bin/login", "perl(Foo::Bar)", "pam-devel", ""})
+	if err != nil || len(got) != 4 {
+		t.Fatalf("got %v err %v", got, err)
+	}
+	for _, bad := range []string{"foo >= 1", "-y", "a;b", "$(x)", "a b"} {
+		if _, err := CleanBuildRequires([]string{bad}); err == nil {
+			t.Errorf("%q 應拒絕", bad)
+		}
 	}
 }

@@ -82,3 +82,17 @@ func TestSplitDeps(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+func TestUsrMove(t *testing.T) {
+	res, err := Apply("Release: 1\nBuildRequires: /bin/login, perl\nBuildRequires: /sbin/ldconfig\n",
+		map[string]Action{"/bin/login": UsrMove, "/sbin/ldconfig": UsrMove}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Spec, "BuildRequires: /usr/bin/login, perl") || !strings.Contains(res.Spec, "BuildRequires: /usr/sbin/ldconfig") {
+		t.Fatalf("spec：\n%s", res.Spec)
+	}
+	if UsrPath("/usr/bin/x") != "" || UsrPath("login") != "" || UsrPath("/lib64/libc.so.6") != "/usr/lib64/libc.so.6" {
+		t.Error("UsrPath 錯誤")
+	}
+}

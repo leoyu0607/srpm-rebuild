@@ -78,6 +78,7 @@ details.adv { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 1
 details.adv summary { cursor: pointer; color: var(--muted); font-weight: 600; margin-bottom: 12px; }
 
 .drop {
+  display: block;
   border: 2px dashed var(--line); border-radius: var(--radius); padding: 22px; text-align: center; cursor: pointer; background: var(--bg);
   transition: border-color .15s, background .15s;
 }

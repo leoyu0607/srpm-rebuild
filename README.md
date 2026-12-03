@@ -42,6 +42,8 @@ srpm-rebuild serve            # 預設 http://127.0.0.1:8080
 2. **分析**（還不會開始編）：在目標環境中以 `rpmspec -q --buildrequires` 取得 BuildRequires，逐項用 `dnf repoquery` 比對
    - ✅ 可滿足／⚠️ 版本不足（例：要求 `openssl-devel >= 3.0`，目標只有 1.1.1k）／❌ repo 找不到
    - 有問題的項目可選「放寬版本限制」或「移除」
+   - `/bin/login` 這類舊路徑在 el8 以後已併入 `/usr`，會標示 ⚠️ 並建議「改用 /usr 路徑」
+   - spec 沒宣告、但編譯需要的套件（例如舊 spec 只寫 `pam` 而不是 `pam-devel`），可填在「額外 BuildRequires」，重新編譯時也能修改，不需重新上傳
 3. **編譯與結果**：分階段進度條與即時 log（SSE；關掉頁面再回來會接續顯示）→ 在**不含編譯工具的乾淨目標容器**中以 `dnf install --assumeno` 試裝 → 下載 RPM、新 SRPM、build.log、驗證報告（可打包成 zip）
 
 ### CLI
@@ -56,7 +58,8 @@ srpm-rebuild build --os centos-7.9 --epel --nocheck --release-suffix .ai3 \
 
 | 旗標 | 說明 |
 |---|---|
-| `--auto-relax` | 自動放寬所有「版本不足」的 BuildRequires |
+| `--auto-relax` | 套用所有建議：放寬「版本不足」的 BuildRequires、`/bin`、`/sbin` 等舊路徑改用 `/usr` 路徑 |
+| `--add-br pam-devel` | 額外 BuildRequires：spec 沒宣告、但編譯需要的套件，從目標 repo 安裝（可重複或逗號分隔） |
 | `--relax a,b` / `--remove c` | 個別指定放寬或移除 |
 | `--force` | 分析有問題時仍照原 spec 編譯 |
 | `--analyze-only` | 只做分析 |

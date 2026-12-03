@@ -203,6 +203,8 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		Defines:       defines,
 		With:          splitList(r.FormValue("with")),
 		Without:       splitList(r.FormValue("without")),
+
+		ExtraBuildRequires: splitList(r.FormValue("extra_buildrequires")),
 	}
 	j, err := s.m.Create(job.Upload{Name: hdr.Filename, R: f}, extras, o)
 	if err != nil {
@@ -231,13 +233,14 @@ func (s *Server) deleteJob(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) buildJob(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Decisions map[string]specedit.Action `json:"decisions"`
+		Decisions          map[string]specedit.Action `json:"decisions"`
+		ExtraBuildRequires *[]string                  `json:"extra_buildrequires"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil && err != io.EOF {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := s.m.Confirm(r.PathValue("id"), body.Decisions); err != nil {
+	if err := s.m.Confirm(r.PathValue("id"), job.ConfirmRequest{Decisions: body.Decisions, ExtraBuildRequires: body.ExtraBuildRequires}); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
