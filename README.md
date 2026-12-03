@@ -22,13 +22,36 @@
 
 ## 安裝
 
-從 [Releases](https://github.com/leoyu0607/srpm-rebuild/releases) 下載對應架構的 binary，或自行編譯：
+需要 Linux（公司 Linux server 或 Windows 的 WSL2）且可連外網。從 [Releases](https://github.com/leoyu0607/srpm-rebuild/releases) 下載對應架構的 binary（目前最新版為 v0.2.0）：
 
 ```bash
-go build -o srpm-rebuild ./cmd/srpm-rebuild      # Go 1.22 以上
+# x86_64（aarch64 主機把 amd64 換成 arm64）
+curl -L -o srpm-rebuild https://github.com/leoyu0607/srpm-rebuild/releases/download/v0.2.0/srpm-rebuild-linux-amd64
+chmod +x srpm-rebuild
+sudo mv srpm-rebuild /usr/local/bin/     # 或放在 PATH 中的任何位置
+
+srpm-rebuild version                      # srpm-rebuild v0.2.0
+srpm-rebuild doctor                       # 檢查容器引擎，缺什麼會給出對應的安裝指令
 ```
 
-需要 Linux（公司 Linux server 或 Windows 的 WSL2）且可連外網。容器引擎的安裝方式請執行 `srpm-rebuild doctor`，會依偵測到的系統給出對應指令。
+或自行編譯（Go 1.22 以上）：
+
+```bash
+go build -o srpm-rebuild ./cmd/srpm-rebuild
+```
+
+從 v0.1.0 升級只需替換 binary；資料目錄與設定檔沿用。v0.1.0 建立的 `config.yaml` 若 `epel8_url` 仍是 `.../pub/archive/epel/8.10/...`，請改為 `https://dl.fedoraproject.org/pub/epel/8/Everything/{arch}/`（或刪除設定檔讓它重新產生）。
+
+## 快速開始
+
+```bash
+srpm-rebuild serve                 # 開啟 http://127.0.0.1:8080
+```
+
+1. 「新工作」上傳 SRPM，選目標版本（例如 Rocky Linux 8.10），按「上傳並分析」
+2. 第一次使用某個版本會先建立編譯環境（約數分鐘，之後沿用）
+3. 看相依分析結果，有問題的項目選擇處理方式，按「開始重編」
+4. 完成後下載 RPM（或「全部下載（zip）」），把 RPM 帶到客戶機安裝
 
 ## 使用方式
 
@@ -38,13 +61,23 @@ go build -o srpm-rebuild ./cmd/srpm-rebuild      # Go 1.22 以上
 srpm-rebuild serve            # 預設 http://127.0.0.1:8080
 ```
 
-1. **上傳與選擇**：SRPM、發行版 → 版本 → 架構；進階選項有 EPEL、nocheck、Release 後綴、`--define`、`--with/--without`、額外相依 RPM
+1. **上傳與選擇**：SRPM、發行版 → 版本 → 架構；進階選項有 EPEL、nocheck、Release 後綴、`--define`、`--with/--without`、額外 BuildRequires、額外相依 RPM
 2. **分析**（還不會開始編）：在目標環境中以 `rpmspec -q --buildrequires` 取得 BuildRequires，逐項用 `dnf repoquery` 比對
    - ✅ 可滿足／⚠️ 版本不足（例：要求 `openssl-devel >= 3.0`，目標只有 1.1.1k）／❌ repo 找不到
    - 有問題的項目可選「放寬版本限制」或「移除」
    - `/bin/login` 這類舊路徑在 el8 以後已併入 `/usr`，會標示 ⚠️ 並建議「改用 /usr 路徑」
    - spec 沒宣告、但編譯需要的套件（例如舊 spec 只寫 `pam` 而不是 `pam-devel`），可填在「額外 BuildRequires」，重新編譯時也能修改，不需重新上傳
 3. **編譯與結果**：分階段進度條與即時 log（SSE；關掉頁面再回來會接續顯示）→ 在**不含編譯工具的乾淨目標容器**中以 `dnf install --assumeno` 試裝 → 下載 RPM、新 SRPM、build.log、驗證報告（可打包成 zip）
+4. **失敗後調整再編**：編譯失敗或驗證失敗時，job 頁面的分析表仍可修改（處理方式、額外 BuildRequires），按「重新編譯」即可，不需重新上傳；失敗訊息會盡量指出原因（例如缺少的標頭檔、原始碼需要 OpenSSL 3 API）
+
+| 分析狀態 | 意思 | 可選的處理方式（預設） |
+|---|---|---|
+| ✅ 可滿足 | 目標 repo 有符合的套件 | — |
+| ⚠️ 版本不足 | 有這個套件但版本太舊 | **放寬版本限制**／移除／不處理 |
+| ⚠️ 舊路徑 | `/bin`、`/sbin`、`/lib` 路徑在目標上已併入 `/usr` | **改用 /usr 路徑**／移除／不處理 |
+| ❌ repo 找不到 | 目標 repo 沒有 | 不處理（建議啟用 EPEL、上傳額外相依 RPM）／移除 |
+| ◇ 條件式相依 | `(a or b)` 之類的 rich dependency | 不自動判斷 |
+| 額外加入 | 由「額外 BuildRequires」加入，不在 spec 中 | — |
 
 ### CLI
 
@@ -54,7 +87,10 @@ srpm-rebuild build --os rocky-8.6 openssh-9.9p1-1.el9.src.rpm
 srpm-rebuild build --os rhel-8.6 --auto-relax --out ./out openssh-9.9p1-1.el9.src.rpm
 srpm-rebuild build --os centos-7.9 --epel --nocheck --release-suffix .ai3 \
     --define 'dist .el7_9' --with gssapi --extra ./libfoo-1.2-1.el7.x86_64.rpm x.src.rpm
+srpm-rebuild build --os rocky-8.10 --auto-relax --add-br pam-devel,gtk2-devel x.src.rpm
 ```
+
+建議流程：先 `--analyze-only` 看相依，再決定要加哪些旗標。分析有未處理的問題時，`build` 會停下並以結束碼 `2` 提示可用的旗標。
 
 | 旗標 | 說明 |
 |---|---|
@@ -67,6 +103,39 @@ srpm-rebuild build --os centos-7.9 --epel --nocheck --release-suffix .ai3 \
 | `-q` | 不顯示 log，只顯示階段與進度 |
 
 結束碼：`0` 成功、`1` 失敗、`2` 有相依未處理（需加旗標決定）、`3` 編譯成功但安裝驗證失敗。
+
+同一個資料目錄同時只能有一個 srpm-rebuild 行程（`serve` 或 `build`）。`serve` 執行中時，CLI 的 `build` 會直接提示改用 Web 介面；若要同時用 CLI，請以 `SRPM_REBUILD_HOME=/其他目錄` 指定另一個資料目錄（base image 是放在容器引擎裡，兩邊會共用）。
+
+### 範例：把上游 openssh 重編成 el8
+
+Rocky 9 的 openssh SRPM 帶有使用 OpenSSL 3 API 的 patch，在 el8 上無法編譯（見[已知限制](#已知限制)）。改用 OpenSSH 官方 tarball 附的 spec 即可：
+
+```bash
+# 1. 從上游 tarball 做出 SRPM（tarball 內附 contrib/redhat/openssh.spec）
+curl -LO https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-9.9p1.tar.gz
+mkdir -p rb/SPECS rb/SOURCES && cp openssh-9.9p1.tar.gz rb/SOURCES/
+tar -xzOf openssh-9.9p1.tar.gz openssh-9.9p1/contrib/redhat/openssh.spec > rb/SPECS/openssh.spec
+# spec 宣告了 x11-ssh-askpass 原始碼（上游沒附），先放進 SOURCES 才能做 SRPM
+curl -L -o rb/SOURCES/x11-ssh-askpass-1.2.4.1.tar.gz \
+    https://deb.debian.org/debian/pool/main/s/ssh-askpass/ssh-askpass_1.2.4.1.orig.tar.gz
+rpmbuild -bs --define "_topdir $PWD/rb" --define 'dist %{nil}' rb/SPECS/openssh.spec
+
+# 2. 先分析
+srpm-rebuild build --os rocky-8.10 --define 'skip_x11_askpass 1' --define 'skip_gnome_askpass 1' \
+    --analyze-only rb/SRPMS/openssh-9.9p1-1.src.rpm
+#   ⚠️ /bin/login  目標：util-linux-2.32.1-50.el8_10（目標已併入 /usr，建議改用 /usr 路徑）
+
+# 3. 重編：套用建議，並補上 spec 漏寫的 pam-devel（舊 spec 只寫了 pam）
+srpm-rebuild build --os rocky-8.10 --define 'skip_x11_askpass 1' --define 'skip_gnome_askpass 1' \
+    --auto-relax --add-br pam-devel --out ./out rb/SRPMS/openssh-9.9p1-1.src.rpm
+#   spec： 改用 /usr 路徑：/bin/login → /usr/bin/login
+#   ✔ 安裝驗證通過
+```
+
+- `skip_x11_askpass`／`skip_gnome_askpass` 是 spec 本身的開關，跳過需要額外原始碼與 GTK 的 askpass 子套件
+- 產出的 `openssh`、`openssh-clients`、`openssh-server` 連結 el8 內建的 OpenSSL 1.1（`libcrypto.so.1.1`）
+- 在 Web 介面操作相同：進階選項填 `--define`，分析表中 `/bin/login` 預設就是「改用 /usr 路徑」，「額外 BuildRequires」填 `pam-devel`
+- 若一開始沒填 `pam-devel`，編譯會在 `%build` 失敗並提示找不到 PAM 標頭檔；在 job 頁面補上後按「重新編譯」即可
 
 ### 環境檢測
 
@@ -123,15 +192,38 @@ Job 狀態：`uploaded → preparing_base（首次才有）→ analyzing → awa
 |---|---|---|
 | GET | `/api/doctor` | 環境檢測結果；`POST /api/doctor/recheck` 重新檢查 |
 | GET | `/api/os` | 可選的 OS／版本，標示哪些已有 base image |
-| POST | `/api/jobs` | multipart 上傳 SRPM + 選項，建立 job 並進入分析 |
+| POST | `/api/jobs` | multipart 上傳 SRPM + 選項，建立 job 並進入分析（欄位見下方） |
 | GET | `/api/jobs` / `/api/jobs/{id}` | job 清單 / 狀態、分析結果、階段進度 |
-| POST | `/api/jobs/{id}/build` | `{"decisions": {"openssl-devel": "relax"}}`，開始（或重新）編譯 |
+| POST | `/api/jobs/{id}/build` | 開始（或重新）編譯，body 見下方 |
 | POST | `/api/jobs/{id}/cancel` | 取消；`DELETE /api/jobs/{id}` 刪除 |
 | GET | `/api/jobs/{id}/events` | SSE：`stage`、`progress`、`log`、`done`、`error` |
 | GET | `/api/jobs/{id}/artifacts` | 打包下載（zip）；`/artifacts/{name}` 下載單檔；`/log` 完整 log |
 | GET / DELETE | `/api/images` / `/api/images/{tag}` | base 環境清單 / 刪除；`POST /api/images/prepare` 預先建立或重建 |
 
 會改變狀態的請求需帶 `X-Requested-With: srpm-rebuild` 標頭（防止其他網站對本機服務發出請求）。
+
+`POST /api/jobs` 的 multipart 欄位：`srpm`（檔案）、`extra`（額外相依 RPM，可多個）、`os`（例如 `rocky-8.10`）、`arch`、`epel`、`nocheck`（有值即啟用）、`release_suffix`、`defines`（每行一個）、`with`、`without`、`extra_buildrequires`（逗號或空白分隔）。
+
+`POST /api/jobs/{id}/build` 的 body：
+
+```json
+{
+  "decisions": {
+    "openssl-devel": "relax",
+    "/bin/login": "usrmove",
+    "nosuch-devel": "remove"
+  },
+  "extra_buildrequires": ["pam-devel"]
+}
+```
+
+`decisions` 的值為 `relax`（放寬版本限制）、`usrmove`（改用 /usr 路徑）、`remove`（移除）。`extra_buildrequires` 省略時沿用 job 原本的設定，給陣列（包含空陣列）時取代原本的設定。
+
+```bash
+# 例：以 curl 建立 job
+curl -H 'X-Requested-With: srpm-rebuild' -F srpm=@x.src.rpm -F os=rocky-8.10 -F arch=x86_64 \
+     -F extra_buildrequires=pam-devel http://127.0.0.1:8080/api/jobs
+```
 
 ## 已知限制
 
@@ -157,12 +249,26 @@ GOOS=linux go build ./cmd/srpm-rebuild
 | `internal/engine` | Docker 相容 API client（pull 進度、create/start/logs/wait/commit、image 清單／刪除） |
 | `internal/doctor` | 環境檢測與安裝引導 |
 | `internal/job` | job 狀態機、佇列、base image 管理與 LRU、進度解析、容器內腳本 |
-| `internal/specedit` | spec 放寬／移除 BuildRequires、Release 後綴 |
+| `internal/specedit` | spec 放寬／移除 BuildRequires、改用 /usr 路徑、Release 後綴 |
 | `internal/store` | `~/.srpm-rebuild` 的 JSON 紀錄、job 清理、LRU 選擇 |
 | `internal/server` | HTTP API 與 SSE |
 | `web` | 前端（原生 HTML/CSS/JS，embed 打包） |
 
 設計規劃見 [PLAN.md](PLAN.md)。
+
+## 版本紀錄
+
+### v0.2.0（2026-12-03）
+
+- 新增「額外 BuildRequires」：spec 沒宣告、但編譯需要的套件可直接從目標 repo 安裝（CLI `--add-br`；Web 新工作的進階選項與 job 頁面的分析表），重新編譯時可修改，不需重新上傳
+- 新增 `/bin`、`/sbin`、`/lib` 舊路徑偵測：目標上已併入 `/usr` 時標示 ⚠️ 並建議「改用 /usr 路徑」，自動改寫 spec；`--auto-relax` 會一併套用
+- `--auto-relax` 改為套用所有建議（放寬版本不足、改用 /usr 路徑）
+- 修正：上傳區虛線框破圖、log 展開列重複的三角形、相依說明文字字型、映像管理頁「最新版」重複顯示
+- 實測：上游 openssh 9.9p1 SRPM 重編為 el8（Rocky 8.10）並通過安裝驗證
+
+### v0.1.0（2026-12-03）
+
+- 第一版：環境檢測與安裝引導、OS 對照表（CentOS 7.9／Rocky／Alma／RHEL）與 vault 自動判斷、base image 用到才建與 LRU 清理、BuildRequires 分析與放寬／移除、重編、乾淨目標容器內的安裝驗證、Web 介面（分階段進度、SSE 即時 log）與 CLI
 
 ## 授權
 
