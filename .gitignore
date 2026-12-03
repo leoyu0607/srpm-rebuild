@@ -1,0 +1,5 @@
+/dist/
+/srpm-rebuild
+/srpm-rebuild.exe
+*.test
+.codegraph/
